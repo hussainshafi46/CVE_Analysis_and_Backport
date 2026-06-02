@@ -14,6 +14,7 @@ import bm25s
 from Stemmer import Stemmer
 
 import transformers
+from rich.progress import track
 from transformers import pipeline
 
 warnings.filterwarnings(
@@ -56,7 +57,7 @@ def preprocess_repository(repo_dir, output_prefix="git_bm25_cache", force=False)
     dat_path = f"{output_prefix}.dat"
 
     if not force and os.path.exists(idx_path) and os.path.exists(dat_path):
-        print("Binary index files exist. Skipping recreation. [Set kwargs force=True to recreate]")
+        # print("Binary index files exist. Skipping recreation. [Set kwargs force=True to recreate]")
         return
 
     git_format = "COMMIT:%H|%cd|%D"
@@ -66,7 +67,7 @@ def preprocess_repository(repo_dir, output_prefix="git_bm25_cache", force=False)
         "--date=format:%Y-%m-%d"
     ]
 
-    print(f"Baking index from {repo_dir}... Please wait.")
+    # print(f"Baking index from {repo_dir}... Please wait.")
 
     raw_index_records = []
 
@@ -78,7 +79,7 @@ def preprocess_repository(repo_dir, output_prefix="git_bm25_cache", force=False)
     current_diff_payload = []
 
     with open(dat_path, "wb") as f_dat:
-        for line in process.stdout:
+        for line in track(process.stdout, "Reading `git log` output"):
             if line.startswith("COMMIT:"):
                 # print(line)
                 if current_hash:
@@ -108,15 +109,17 @@ def preprocess_repository(repo_dir, output_prefix="git_bm25_cache", force=False)
                     current_diff_payload.append(f"FILE: {file_path}")
 
             elif line.startswith("@@") and \
-                    not current_diff_payload[-1].endswith((".rst", ".md", ".html", ".js")): # skip junk file diffs
+                    not current_diff_payload[-1].endswith((".rst", ".md", ".html", ".js")):  # skip junk file diffs
                 hunk = HUNK_HEADER_PATTERN.match(line)
                 if hunk and hunk.group(1):
                     func_ctx = hunk.group(1).strip()
                     if func_ctx:
+                        func_ctx = " ".join(token.group(0) for token in TOKEN_PATTERN.finditer(func_ctx)
+                                            if token.group(0) not in PL_STOPWORDS)
                         current_diff_payload.append(f"FUNCTION: {func_ctx}")
 
             elif line.startswith("+") and not line.startswith("+++") \
-                    and not current_diff_payload[-1].endswith((".rst", ".md", ".html", ".js")): # skip junk file diffs
+                    and not current_diff_payload[-1].endswith((".rst", ".md", ".html", ".js")):  # skip junk file diffs
                 clean_line_tokens = []
 
                 versions = re.findall(r"\"([\d.]+)\"", line)
@@ -147,12 +150,9 @@ def preprocess_repository(repo_dir, output_prefix="git_bm25_cache", force=False)
 
     with open(idx_path, "wb") as f_idx:
         for record in raw_index_records:
-            # print(record)
-            # record.pop()
-            # print(record)
             f_idx.write(INDEX_STRUCT.pack(*record))
 
-    print(f"Baking completed! Generated {idx_path} and {dat_path}")
+    # print(f"Baking completed! Generated {idx_path} and {dat_path}")
 
 
 def _binary_search_index(m_idx, target_ts, total_rows, find_start=True):
@@ -160,7 +160,7 @@ def _binary_search_index(m_idx, target_ts, total_rows, find_start=True):
     high = total_rows - 1
     result_idx = -1
 
-    print(f"Binary search: {total_rows} rows... (TARGET TS: {target_ts})")
+    # print(f"Binary search: {total_rows} rows... (TARGET TS: {target_ts})")
 
     while low <= high:
         mid = (low + high) // 2
@@ -206,7 +206,7 @@ def query_and_build_bm25(since_date, until_date, cache_prefix="git_bm25_cache"):
         total_rows = size_idx // INDEX_ROW_SIZE
 
         if total_rows == 0:
-            print("Index file is empty")
+            # print("Index file is empty")
             return None, None
 
         m_idx = mmap(f_idx.fileno(), 0, access=ACCESS_READ)
@@ -239,16 +239,16 @@ def query_and_build_bm25(since_date, until_date, cache_prefix="git_bm25_cache"):
             m_idx.close()
             m_dat.close()
 
-    print("Tokenizing corpus slices...")
+    # print("Tokenizing corpus slices...")
     corpus_tokens = bm25s.tokenize(document_bodies, stopwords="en", stemmer=stemmer, show_progress=True)
 
-    print("Building dynamic BM25 Matrix")
+    # print("Building dynamic BM25 Matrix")
     ret = bm25s.BM25(corpus=document_hashes)
     ret.index(corpus_tokens, show_progress=True)
 
-    for h, doc in zip(document_hashes, document_bodies):
-        # print(h, doc.split("\n")[0:2])
-        print(doc)
+    # for h, doc in zip(document_hashes, document_bodies):
+    #     # print(h, doc.split("\n")[0:2])
+    #     print(doc)
 
     return ret, document_hashes
 
@@ -293,6 +293,7 @@ def markdown_cleanup(query):
             chunks_to_keep.append(f"{head}\n{body}")
     return "".join(chunks_to_keep)
 
+
 def patch_query_with_document(query, repo_name=None):
     matches = COMMIT_REGEX.search(query)
     if not matches:
@@ -302,7 +303,7 @@ def patch_query_with_document(query, repo_name=None):
     # assumption (for TESTING) - repo is cloned under repos/<PKG_NAME>
     commit = matches.group(0)
 
-    #TODO()
+    # TODO()
     return query
 
 
@@ -343,7 +344,9 @@ if __name__ == "__main__":
             r = r[:-4]
         repo = f"../repos/{owner}__{r}.git"
 
-        preprocess_repository(f"../repos/{repo}", "eve_bm25_cache")
+        CACHE_FILE = f"{owner}__{r}_bm25_cache"
+
+        preprocess_repository(f"../repos/{repo}", CACHE_FILE)
 
         since_str = date.today().isoformat()
         until_str = date.today().isoformat()
@@ -357,7 +360,7 @@ if __name__ == "__main__":
             since_str = since_date.strftime("%Y-%m-%d")
             until_str = until_date.strftime("%Y-%m-%d")
 
-        retriever, hashes = query_and_build_bm25(since_str, until_str, "eve_bm25_cache")
+        retriever, hashes = query_and_build_bm25(since_str, until_str, CACHE_FILE)
 
         query = test['desc']
         rank_raw, score_raw = search_index(retriever, query, ground_truth=test['fix'], k=min(500, len(hashes)))
